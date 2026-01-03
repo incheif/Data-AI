@@ -195,13 +195,42 @@ if st.session_state.data is not None:
 
             st.divider()
             
-            user_query = st.text_area("Ask a question about your data:", placeholder="e.g., Which category has the highest average sales?")
+            user_query = st.text_area("Ask a question about your data:", placeholder="e.g., Which category has the highest average sales? Show me a graph.")
             if st.button("Get Answer"):
                 if user_query:
                     with st.spinner("Agent is analyzing and querying data..."):
-                        answer = llm.query_with_agent(df, user_query)
-                        st.markdown("### 🤖 Agent Response")
-                        st.markdown(answer)
+                        result = llm.query_with_agent(df, user_query)
+                        
+                        # Handle both old string format and new dict format for backward compatibility
+                        if isinstance(result, dict):
+                            st.markdown("### 🤖 Agent Response")
+                            st.markdown(result.get('answer', 'No response'))
+                            
+                            # Display graphs if any
+                            if result.get('figures') and result.get('graph_specs'):
+                                st.divider()
+                                st.markdown("### 📊 Generated Visualizations")
+                                
+                                figures = result['figures']
+                                graph_specs = result['graph_specs']
+                                
+                                # Display each graph
+                                for i, (fig, spec) in enumerate(zip(figures, graph_specs)):
+                                    with st.expander(f"📈 {spec.get('title', f'Graph {i+1}')}", expanded=True):
+                                        st.markdown(f"**Description:** {spec.get('description', 'N/A')}")
+                                        
+                                        # Show graph details
+                                        col1, col2, col3 = st.columns(3)
+                                        col1.metric("Plot Type", spec.get('plot_type', 'N/A').title())
+                                        col2.metric("X-Axis", spec.get('x_axis', 'N/A'))
+                                        col3.metric("Y-Axis", spec.get('y_axis', 'N/A') if spec.get('y_axis') else 'N/A')
+                                        
+                                        # Display the actual graph
+                                        st.plotly_chart(fig, use_container_width=True)
+                        else:
+                            # Backward compatibility for old string format
+                            st.markdown("### 🤖 Agent Response")
+                            st.markdown(result)
 
 
     # ML Engine state persistence

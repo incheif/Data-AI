@@ -143,10 +143,24 @@ class LLMInterface:
     def query_with_agent(self, df, user_query):
         """
         Uses an agentic approach with function calling to answer user queries.
+        Also detects if user wants graphs and generates them.
+        Includes a verification step to ensure proper response formatting.
+        Returns a dictionary with 'answer' and optionally 'figures' and 'graph_specs'.
         """
         if not self.model:
-            return "AI credentials not configured."
+            return {"answer": "AI credentials not configured.", "figures": None, "graph_specs": None}
 
+        # First, check if user wants a graph
+        df_summary = {
+            "rows": df.shape[0],
+            "columns": df.shape[1],
+            "columns_list": df.columns.tolist(),
+            "dtypes": df.dtypes.astype(str).to_dict(),
+            "head": df.head().to_markdown()
+        }
+        
+        graph_result = self.generate_graph_code(df_summary, user_query)
+        
         # Define the tool
         def run_data_query(query_description: str):
             """
@@ -171,10 +185,78 @@ class LLMInterface:
                              "Use the 'run_data_query' tool to fetch any data or statistics you need to answer the user query accurately."
         
         try:
+            # STEP 1: Execute the query with the agent
             response = chat.send_message(f"{system_instruction}\n\nUser Query: {user_query}")
-            return response.text
+            initial_answer = response.text
+            
+            # STEP 2: Execute graph generation if needed
+            figures = None
+            graph_specs = []
+            graph_execution_status = "No graphs requested"
+            
+            if graph_result.get('needs_graph', False) and graph_result.get('code'):
+                try:
+                    import plotly.express as px
+                    import plotly.graph_objects as go
+                    from plotly.subplots import make_subplots
+                    
+                    local_vars = {'df': df, 'pd': pd, 'px': px, 'go': go, 'make_subplots': make_subplots, 'result': None}
+                    exec(graph_result['code'], {}, local_vars)
+                    figures = local_vars.get('result')
+                    graph_specs = graph_result.get('graphs', [])
+                    
+                    if figures:
+                        graph_titles = [spec.get('title', f'Graph {i+1}') for i, spec in enumerate(graph_specs)]
+                        graph_execution_status = f"Successfully generated {len(figures)} graph(s): {', '.join(graph_titles)}"
+                    else:
+                        graph_execution_status = "Graph generation attempted but no figures produced"
+                        
+                except Exception as e:
+                    graph_execution_status = f"Graph generation failed: {str(e)}"
+                    figures = None
+            
+            # STEP 3: Verification - Send results back to LLM for proper response formatting
+            verification_prompt = f"""
+            You just processed the following user query: "{user_query}"
+            
+            Here's what was accomplished:
+            
+            1. Data Analysis Result:
+            {initial_answer}
+            
+            2. Graph Generation Status:
+            {graph_execution_status}
+            
+            3. Graph Details:
+            {json.dumps(graph_specs, indent=2) if graph_specs else "No graphs generated"}
+            
+            Task: Provide a clear, confident response to the user that:
+            - Acknowledges what was successfully done (both analysis and visualization)
+            - Presents the data insights clearly
+            - If graphs were generated, mention them naturally (e.g., "I've created a bar chart showing...")
+            - Be positive and confident about what was accomplished
+            - DO NOT say you cannot do something if it was actually done
+            - Keep the response concise and user-friendly
+            
+            Provide only the final response to the user, no meta-commentary.
+            """
+            
+            # Get verified response
+            verified_response = self._generate_with_retry(verification_prompt)
+            final_answer = verified_response.text
+            
+            return {
+                "answer": final_answer,
+                "figures": figures,
+                "graph_specs": graph_specs
+            }
+            
         except Exception as e:
-            return f"Agent Error: {e}"
+            return {
+                "answer": f"Agent Error: {e}",
+                "figures": None,
+                "graph_specs": None
+            }
 
     def suggest_plots(self, df_summary):
         """
@@ -201,3 +283,120 @@ class LLMInterface:
         except Exception as e:
             print(f"Error parsing plot suggestions or API error: {e}")
             return []
+
+    def generate_graph_code(self, df_summary, user_query):
+        """
+        Determines if the user wants a graph and generates Plotly code with specifications.
+        Returns a dictionary with:
+        - 'needs_graph': bool
+        - 'graphs': list of graph specifications (if needs_graph is True)
+        - 'code': Python code to generate the graphs
+        """
+        if not self.model:
+            return {'needs_graph': False, 'graphs': [], 'code': None}
+
+        prompt = f"""
+        You are an expert Data Scientist. Analyze the user's query to determine if they want a visualization/graph.
+        
+        Dataset Summary:
+        - Shape: {df_summary['rows']} rows, {df_summary['columns']} columns
+        - Columns: {', '.join(df_summary['columns_list'])}
+        - Data Types: {df_summary['dtypes']}
+        - Sample Data (First 5 rows):
+        {df_summary['head']}
+        
+        User Query: "{user_query}"
+        
+        Task: Determine if the user wants a graph/visualization. If yes, provide specifications for ALL graphs needed.
+        
+        Return a JSON object with this structure:
+        {{
+            "needs_graph": true/false,
+            "graphs": [
+                {{
+                    "title": "Graph title",
+                    "plot_type": "scatter/line/bar/histogram/box/heatmap/pie",
+                    "x_axis": "column_name_for_x",
+                    "y_axis": "column_name_for_y",
+                    "color": "optional_column_for_color_grouping",
+                    "description": "Brief description of what this graph shows"
+                }}
+            ]
+        }}
+        
+        Notes:
+        - If user wants multiple graphs, include all in the "graphs" array
+        - For histogram, only x_axis is needed
+        - For pie charts, x_axis is labels, y_axis is values
+        - Set needs_graph to false if the query is purely analytical without visualization
+        - Use actual column names from the dataset
+        """
+        
+        try:
+            response = self._generate_with_retry(
+                prompt,
+                generation_config={"response_mime_type": "application/json"}
+            )
+            
+            result = json.loads(response.text)
+            
+            # If graphs are needed, generate the Plotly code
+            if result.get('needs_graph', False) and result.get('graphs'):
+                code_parts = []
+                code_parts.append("import plotly.express as px")
+                code_parts.append("import plotly.graph_objects as go")
+                code_parts.append("from plotly.subplots import make_subplots")
+                code_parts.append("")
+                code_parts.append("figures = []")
+                code_parts.append("")
+                
+                for i, graph in enumerate(result['graphs']):
+                    plot_type = graph.get('plot_type', 'scatter')
+                    x_axis = graph.get('x_axis')
+                    y_axis = graph.get('y_axis')
+                    color = graph.get('color')
+                    title = graph.get('title', f'Graph {i+1}')
+                    
+                    # Generate appropriate Plotly code based on plot type
+                    if plot_type == 'scatter':
+                        if color:
+                            code_parts.append(f"fig_{i} = px.scatter(df, x='{x_axis}', y='{y_axis}', color='{color}', title='{title}')")
+                        else:
+                            code_parts.append(f"fig_{i} = px.scatter(df, x='{x_axis}', y='{y_axis}', title='{title}')")
+                    elif plot_type == 'line':
+                        if color:
+                            code_parts.append(f"fig_{i} = px.line(df, x='{x_axis}', y='{y_axis}', color='{color}', title='{title}')")
+                        else:
+                            code_parts.append(f"fig_{i} = px.line(df, x='{x_axis}', y='{y_axis}', title='{title}')")
+                    elif plot_type == 'bar':
+                        if color:
+                            code_parts.append(f"fig_{i} = px.bar(df, x='{x_axis}', y='{y_axis}', color='{color}', title='{title}')")
+                        else:
+                            code_parts.append(f"fig_{i} = px.bar(df, x='{x_axis}', y='{y_axis}', title='{title}')")
+                    elif plot_type == 'histogram':
+                        if color:
+                            code_parts.append(f"fig_{i} = px.histogram(df, x='{x_axis}', color='{color}', title='{title}')")
+                        else:
+                            code_parts.append(f"fig_{i} = px.histogram(df, x='{x_axis}', title='{title}')")
+                    elif plot_type == 'box':
+                        if color:
+                            code_parts.append(f"fig_{i} = px.box(df, x='{x_axis}', y='{y_axis}', color='{color}', title='{title}')")
+                        else:
+                            code_parts.append(f"fig_{i} = px.box(df, x='{x_axis}', y='{y_axis}', title='{title}')")
+                    elif plot_type == 'pie':
+                        code_parts.append(f"fig_{i} = px.pie(df, names='{x_axis}', values='{y_axis}', title='{title}')")
+                    elif plot_type == 'heatmap':
+                        code_parts.append(f"fig_{i} = px.imshow(df.corr(), title='{title}', text_auto=True)")
+                    
+                    code_parts.append(f"figures.append(fig_{i})")
+                    code_parts.append("")
+                
+                code_parts.append("result = figures")
+                
+                result['code'] = '\n'.join(code_parts)
+            
+            return result
+            
+        except Exception as e:
+            print(f"Error generating graph code: {e}")
+            return {'needs_graph': False, 'graphs': [], 'code': None}

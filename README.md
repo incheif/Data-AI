@@ -24,6 +24,11 @@ An AI-powered data analysis platform that enables users to explore, visualize, a
 - **Autonomous Agent**: AI agent with tool-calling capabilities
 - **Automatic Code Generation**: Generates and executes pandas code on-the-fly
 - **Intelligent Analysis**: Provides contextual insights and explanations
+- **🆕 Automatic Graph Generation**: AI detects when you want visualizations and creates them automatically
+  - Supports multiple graphs in a single query
+  - Smart detection of graph types (scatter, line, bar, histogram, box, pie, heatmap)
+  - Displays graph specifications (x-axis, y-axis, plot type)
+  - Interactive Plotly charts with zoom, pan, and hover
 
 ### 🧠 ML Forge
 - Train machine learning models without code
@@ -150,7 +155,12 @@ The app will open in your default browser at `http://localhost:8501`
   - "What's the average price by category?"
   - "Show me the top 5 customers by revenue"
   - "Which product has the most sales?"
-- The AI agent will autonomously query your data and provide answers
+  - **🆕 With Graphs:**
+    - "Show me a bar chart of sales by region"
+    - "Plot the relationship between price and quantity"
+    - "Compare revenue trends and show customer distribution" (multiple graphs)
+    - "What's the correlation between age and income?" (auto-generates scatter plot)
+- The AI agent will autonomously query your data, provide answers, and generate visualizations when requested
 
 ### 4. Train ML Models
 - Go to "ML Forge" tab
@@ -168,8 +178,9 @@ The app will open in your default browser at `http://localhost:8501`
 - `generate_pandas_code()`: Converts natural language to pandas code
 - `analyze_data_context()`: Provides insights and explanations
 - `run_pandas_query()`: Executes pandas queries (internal tool)
-- `query_with_agent()`: **Main agentic method** with function calling
+- `query_with_agent()`: **Main agentic method** with function calling (now returns dict with answer + figures)
 - `suggest_plots()`: Recommends visualizations based on data
+- **🆕 `generate_graph_code()`**: Detects visualization intent and generates Plotly code with specifications
 
 **Retry Logic:**
 - Implements exponential backoff for API rate limits
@@ -197,6 +208,29 @@ Switch models in the sidebar if you encounter quota limits.
 - **statsmodels**: Statistical modeling
 
 See `requirements.txt` for complete list.
+
+## 📊 Graph Generation Feature
+
+The AI Insights tab now includes **automatic graph generation** capabilities. Simply ask for visualizations in natural language, and the AI will:
+
+1. **Detect** if you want a graph
+2. **Determine** the appropriate plot type(s)
+3. **Generate** Plotly code with proper specifications
+4. **Display** interactive charts with metadata
+
+### Example Queries:
+- "Show me a bar chart of sales by region"
+- "Plot price vs quantity" → Auto-generates scatter plot
+- "Compare revenue trends and customer distribution" → Creates multiple graphs
+
+### Supported Graph Types:
+- Scatter, Line, Bar, Histogram, Box, Pie, Heatmap
+
+### Documentation:
+- **Quick Reference**: See `GRAPH_QUICK_REFERENCE.md`
+- **User Guide**: See `GRAPH_QUICKSTART.md`
+- **Technical Details**: See `GRAPH_ENHANCEMENT_DOCS.md`
+- **Summary**: See `ENHANCEMENT_SUMMARY.md`
 
 ## 🔒 Security
 
