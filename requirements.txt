@@ -1,7 +1,7 @@
 streamlit
 pandas
 plotly
-google-generativeai
+google-genai
 openpyxl
 scikit-learn
 numpy

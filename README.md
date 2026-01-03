@@ -202,7 +202,7 @@ Switch models in the sidebar if you encounter quota limits.
 - **pandas**: Data manipulation
 - **plotly**: Interactive visualizations
 - **scikit-learn**: Machine learning
-- **google-generativeai**: Gemini LLM API
+- **google-genai**: Gemini LLM API
 - **python-dotenv**: Environment variable management
 - **openpyxl**: Excel file support
 - **statsmodels**: Statistical modeling

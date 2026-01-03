@@ -1,5 +1,6 @@
 import os
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 from google.api_core import exceptions
 import pandas as pd
 import json
@@ -8,22 +9,26 @@ import time
 class LLMInterface:
     def __init__(self, api_key=None, model_name='gemini-2.0-flash-lite'):
         self.api_key = api_key
+        self.model_name = model_name
         if api_key:
-            genai.configure(api_key=api_key)
-            self.model = genai.GenerativeModel(model_name)
+            self.client = genai.Client(api_key=api_key)
         else:
-            self.model = None
+            self.client = None
 
-    def _generate_with_retry(self, prompt, generation_config=None, retries=3, initial_delay=2):
+    def _generate_with_retry(self, prompt, config=None, retries=3, initial_delay=2):
         """
         Helper method to generate content with retry logic for 429 errors.
         """
+        if not self.client:
+            raise Exception("AI credentials not configured.")
+
         delay = initial_delay
         for attempt in range(retries):
             try:
-                return self.model.generate_content(
-                    prompt, 
-                    generation_config=generation_config
+                return self.client.models.generate_content(
+                    model=self.model_name,
+                    contents=prompt,
+                    config=config
                 )
             except exceptions.ResourceExhausted:
                 if attempt < retries - 1:
@@ -33,13 +38,19 @@ class LLMInterface:
                 else:
                     raise  # Re-raise the exception after last attempt
             except Exception as e:
+                # Catch generic exceptions that might be related to quota or network
+                if "429" in str(e) or "quota" in str(e).lower():
+                     if attempt < retries - 1:
+                        time.sleep(delay)
+                        delay *= 2
+                        continue
                 raise e # Re-raise other exceptions immediately
 
     def generate_pandas_code(self, df_summary, user_query):
         """
         Generates pandas code based on data summary and user query.
         """
-        if not self.model:
+        if not self.client:
             return None
 
         prompt = f"""
@@ -67,7 +78,7 @@ class LLMInterface:
         try:
             response = self._generate_with_retry(
                 prompt,
-                generation_config={"response_mime_type": "text/plain"}
+                config=types.GenerateContentConfig(response_mime_type="text/plain")
             )
             # Basic cleaning of the response to get only code
             code = response.text.strip()
@@ -84,7 +95,7 @@ class LLMInterface:
         """
         Generates insights or answers based on data context, user query, and optionally execution results.
         """
-        if not self.model:
+        if not self.client:
             return "AI credentials not configured."
 
         prompt = f"""
@@ -109,9 +120,9 @@ class LLMInterface:
         try:
             response = self._generate_with_retry(prompt)
             return response.text
-        except exceptions.ResourceExhausted:
-            return "Error: Quota exceeded. Please wait a moment or switch models."
         except Exception as e:
+            if "quota" in str(e).lower():
+                 return "Error: Quota exceeded. Please wait a moment or switch models."
             return f"Error contacting Gemini: {e}"
 
     def run_pandas_query(self, df, query_description):
@@ -147,7 +158,7 @@ class LLMInterface:
         Includes a verification step to ensure proper response formatting.
         Returns a dictionary with 'answer' and optionally 'figures' and 'graph_specs'.
         """
-        if not self.model:
+        if not self.client:
             return {"answer": "AI credentials not configured.", "figures": None, "graph_specs": None}
 
         # First, check if user wants a graph
@@ -166,25 +177,25 @@ class LLMInterface:
             """
             Executes a pandas query on the loaded dataset to get specific information.
             Use this whenever you need to calculate, filter, or aggregate data from the user's dataset.
+            
+            Args:
+                query_description: A description of the query to run.
             """
             return self.run_pandas_query(df, query_description)
 
-        # Re-initialize model with tools
-        # We use a late binding here to ensure 'df' is available in the closure
-        tools = [run_data_query]
-        
-        model_with_tools = genai.GenerativeModel(
-            model_name=self.model.model_name,
-            tools=tools
-        )
-        
         # Start a chat session with tool access
-        chat = model_with_tools.start_chat(enable_automatic_function_calling=True)
-        
-        system_instruction = f"You are an expert Data Scientist. You have access to a dataset with columns: {df.columns.tolist()}. " \
-                             "Use the 'run_data_query' tool to fetch any data or statistics you need to answer the user query accurately."
-        
         try:
+            chat = self.client.chats.create(
+                model=self.model_name,
+                config=types.GenerateContentConfig(
+                    tools=[run_data_query],
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=False)
+                )
+            )
+            
+            system_instruction = f"You are an expert Data Scientist. You have access to a dataset with columns: {df.columns.tolist()}. " \
+                                 "Use the 'run_data_query' tool to fetch any data or statistics you need to answer the user query accurately."
+            
             # STEP 1: Execute the query with the agent
             response = chat.send_message(f"{system_instruction}\n\nUser Query: {user_query}")
             initial_answer = response.text
@@ -262,7 +273,7 @@ class LLMInterface:
         """
         Suggests interesting plots based on dataset columns.
         """
-        if not self.model:
+        if not self.client:
             return []
 
         prompt = f"""
@@ -273,10 +284,10 @@ class LLMInterface:
         """
         
         try:
-            # Note: For JSON output, we might want to avoid tool use here or keep it separate
+            # Note: response_mime_type works in config
             response = self._generate_with_retry(
                 prompt,
-                generation_config={"response_mime_type": "application/json"}
+                config=types.GenerateContentConfig(response_mime_type="application/json")
             )
             
             return json.loads(response.text)
@@ -292,7 +303,7 @@ class LLMInterface:
         - 'graphs': list of graph specifications (if needs_graph is True)
         - 'code': Python code to generate the graphs
         """
-        if not self.model:
+        if not self.client:
             return {'needs_graph': False, 'graphs': [], 'code': None}
 
         prompt = f"""
@@ -335,7 +346,7 @@ class LLMInterface:
         try:
             response = self._generate_with_retry(
                 prompt,
-                generation_config={"response_mime_type": "application/json"}
+                config=types.GenerateContentConfig(response_mime_type="application/json")
             )
             
             result = json.loads(response.text)
