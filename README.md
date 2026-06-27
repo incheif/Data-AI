@@ -189,10 +189,9 @@ The app will open in your default browser at `http://localhost:8501`
 
 ### Supported Models
 
-- `gemini-2.0-flash-lite` (default, fastest)
-- `gemini-2.0-flash`
-- `gemini-1.5-flash`
-- `gemini-1.5-pro`
+- `gemini-2.5-flash` (default)
+- `gemini-2.5-flash-lite` (fastest)
+- `gemini-2.5-pro`
 
 Switch models in the sidebar if you encounter quota limits.
 

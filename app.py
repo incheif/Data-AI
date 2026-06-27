@@ -4,8 +4,51 @@ from modules.eda import DataProcessor
 from modules.llm import LLMInterface
 from modules.visualization import Visualizer
 from modules.ml import MLEngine
+from modules.analysis import EDAAnalyzer
+import plotly.express as px
 import pickle
 import io
+
+# Feature flag: ML section is hidden until it is complete
+SHOW_ML = False
+
+# ---- Shared visual system (keeps every chart on-brand & legible on dark UI) ----
+BRAND_SEQUENCE = ["#3b82f6", "#60a5fa", "#22d3ee", "#a78bfa", "#f472b6", "#34d399"]
+CHART_FONT = dict(family="Inter, sans-serif", color="#cbd5e1", size=13)
+
+
+def style_chart(fig, height=None, show_legend=True):
+    """Applies a consistent, professional dark theme to any Plotly figure."""
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(15,23,42,0.35)",
+        font=CHART_FONT,
+        title_font=dict(family="Inter, sans-serif", size=16, color="#f1f5f9"),
+        colorway=BRAND_SEQUENCE,
+        margin=dict(l=12, r=12, t=50, b=12),
+        showlegend=show_legend,
+        legend=dict(bgcolor="rgba(0,0,0,0)", borderwidth=0),
+    )
+    fig.update_xaxes(gridcolor="rgba(148,163,184,0.15)", zerolinecolor="rgba(148,163,184,0.25)")
+    fig.update_yaxes(gridcolor="rgba(148,163,184,0.15)", zerolinecolor="rgba(148,163,184,0.25)")
+    if height:
+        fig.update_layout(height=height)
+    return fig
+
+
+def section_header(title, subtitle=None):
+    """Renders a clean, consistent section header for report sections."""
+    st.markdown(
+        f"<div style='margin:0.5rem 0 0.25rem 0;'>"
+        f"<span style='font-size:1.05rem;font-weight:600;color:#f1f5f9;'>{title}</span></div>",
+        unsafe_allow_html=True,
+    )
+    if subtitle:
+        st.markdown(
+            f"<div style='color:#94a3b8;font-size:0.85rem;margin-bottom:0.75rem;'>{subtitle}</div>",
+            unsafe_allow_html=True,
+        )
 
 import os
 from dotenv import load_dotenv
@@ -104,7 +147,7 @@ with st.sidebar:
     # Model Selection
     model_name = st.selectbox(
         "Select Model", 
-        ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"],
+        ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
         index=0,
         help="Switch models if you encounter quota limits."
     )
@@ -134,7 +177,10 @@ if st.session_state.data is not None:
     df = st.session_state.data
     summary = st.session_state.summary
     
-    tabs = st.tabs(["🔍 Data Overview", "📈 Visual Studio", "🤖 AI Insights", "🧠 ML Forge"])
+    tab_labels = ["🔍 Data Overview", "🔬 Deep EDA", "📈 Visual Studio", "🤖 AI Insights"]
+    if SHOW_ML:
+        tab_labels.append("🧠 ML Forge")
+    tabs = st.tabs(tab_labels)
     
     # --- Tab 1: Data Overview ---
     with tabs[0]:
@@ -149,8 +195,181 @@ if st.session_state.data is not None:
         st.markdown("### Column Statistics")
         st.dataframe(df.describe(), use_container_width=True)
 
-    # --- Tab 2: Visual Studio ---
+    # --- Tab 2: Deep EDA ---
     with tabs[1]:
+        analyzer = EDAAnalyzer(df)
+        ov = analyzer.overview()
+
+        st.markdown(
+            "<h3 style='margin-bottom:0.1rem;'>Exploratory Data Analysis</h3>"
+            f"<div style='color:#94a3b8;font-size:0.9rem;margin-bottom:1.2rem;'>"
+            f"Automated statistical profile of "
+            f"<b style='color:#cbd5e1'>{getattr(uploaded_file, 'name', 'your dataset')}</b> "
+            f"&middot; {ov['rows']:,} records &times; {ov['columns']} fields</div>",
+            unsafe_allow_html=True,
+        )
+
+        # ---- Dataset summary scorecards ----
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Records", f"{ov['rows']:,}")
+        m2.metric("Fields", ov['columns'])
+        m3.metric("Missing Cells", f"{ov['missing_pct']}%", f"{ov['total_missing']:,} cells", delta_color="off")
+        m4.metric("Duplicate Rows", f"{ov['duplicate_rows']:,}")
+
+        m5, m6, m7, m8 = st.columns(4)
+        m5.metric("Numeric", ov['numeric_columns'])
+        m6.metric("Categorical", ov['categorical_columns'])
+        m7.metric("Datetime", ov['datetime_columns'])
+        m8.metric("In Memory", f"{ov['memory_mb']} MB")
+
+        st.divider()
+
+        # ---- Data quality assessment ----
+        section_header("Data Quality Assessment",
+                       "Automated diagnostics flagging issues that affect downstream analysis.")
+        flags = analyzer.quality_flags()
+        if len(flags) == 1 and flags[0].startswith("No major"):
+            st.success("No major data-quality issues detected.")
+        else:
+            for flag in flags:
+                st.markdown(
+                    f"<div style='background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;"
+                    f"padding:0.55rem 0.9rem;border-radius:4px;margin-bottom:0.4rem;font-size:0.9rem;'>"
+                    f"{flag}</div>",
+                    unsafe_allow_html=True,
+                )
+
+        st.divider()
+
+        # ---- Missing values ----
+        section_header("Missing Values", "Completeness of each field across all records.")
+        miss = analyzer.missing_analysis()
+        if miss.empty:
+            st.success("Every field is fully populated — no missing values.")
+        else:
+            mc1, mc2 = st.columns([1, 1])
+            with mc1:
+                st.dataframe(miss, use_container_width=True, hide_index=True)
+            with mc2:
+                fig_miss = px.bar(miss, x="Missing %", y="Column", orientation="h",
+                                  color="Missing %", color_continuous_scale="Blues")
+                fig_miss.update_layout(coloraxis_showscale=False, yaxis_title=None)
+                st.plotly_chart(style_chart(fig_miss, height=max(220, 40 * len(miss))),
+                                use_container_width=True)
+
+        st.divider()
+
+        # ---- Numeric fields ----
+        section_header("Numeric Fields",
+                       "Central tendency, dispersion, distribution shape and outlier counts (IQR method).")
+        num = analyzer.numeric_analysis()
+        if num.empty:
+            st.info("No numeric fields in this dataset.")
+        else:
+            st.dataframe(num, use_container_width=True, hide_index=True)
+            dist_col = st.selectbox("Inspect distribution", num["Column"].tolist(), key="eda_dist")
+            fig_dist = px.histogram(df, x=dist_col, marginal="box", nbins=40,
+                                    color_discrete_sequence=[BRAND_SEQUENCE[0]])
+            fig_dist.update_layout(title=f"Distribution — {dist_col}", bargap=0.05)
+            st.plotly_chart(style_chart(fig_dist, show_legend=False), use_container_width=True)
+
+        st.divider()
+
+        # ---- Categorical fields ----
+        section_header("Categorical Fields",
+                       "Cardinality and dominant categories for each non-numeric field.")
+        cat = analyzer.categorical_analysis()
+        if cat.empty:
+            st.info("No categorical fields in this dataset.")
+        else:
+            st.dataframe(cat, use_container_width=True, hide_index=True)
+            cat_col = st.selectbox("Inspect value distribution", cat["Column"].tolist(), key="eda_cat")
+            vc = df[cat_col].value_counts().head(15).reset_index()
+            vc.columns = [cat_col, "Count"]
+            fig_cat = px.bar(vc, x="Count", y=cat_col, orientation="h",
+                             color="Count", color_continuous_scale="Blues")
+            fig_cat.update_layout(title=f"Top Categories — {cat_col}",
+                                  coloraxis_showscale=False, yaxis_title=None,
+                                  yaxis=dict(categoryorder="total ascending"))
+            st.plotly_chart(style_chart(fig_cat, height=max(220, 32 * len(vc))), use_container_width=True)
+
+        st.divider()
+
+        # ---- Correlations ----
+        section_header("Correlation Structure",
+                       "Linear relationships between numeric fields (Pearson).")
+        corr = analyzer.correlation()
+        if corr.empty:
+            st.info("At least two numeric fields are required to assess correlations.")
+        else:
+            cc1, cc2 = st.columns([3, 2])
+            with cc1:
+                fig_corr = px.imshow(corr, text_auto=".2f", aspect="auto",
+                                     color_continuous_scale="RdBu_r", zmin=-1, zmax=1)
+                fig_corr.update_layout(title="Correlation Matrix")
+                st.plotly_chart(style_chart(fig_corr, show_legend=False), use_container_width=True)
+            with cc2:
+                top_corr = analyzer.top_correlations(threshold=0.5)
+                st.markdown(
+                    "<div style='color:#cbd5e1;font-size:0.9rem;font-weight:600;margin-top:0.5rem;'>"
+                    "Strongest relationships (|r| ≥ 0.5)</div>", unsafe_allow_html=True)
+                if top_corr.empty:
+                    st.caption("No strong linear correlations found.")
+                else:
+                    st.dataframe(top_corr, use_container_width=True, hide_index=True)
+
+        st.divider()
+
+        # ---- Report & AI narrative ----
+        section_header("Analysis Report",
+                       "Export the full profile, or generate an executive summary of the findings.")
+        report_md = analyzer.build_markdown_report(dataset_name=getattr(uploaded_file, "name", "Dataset"))
+
+        rc1, rc2 = st.columns([1, 1])
+        with rc1:
+            gen_narrative = st.button("Generate Executive Summary", use_container_width=True, type="primary")
+        with rc2:
+            st.download_button(
+                "Download Report (Markdown)",
+                data=report_md.encode("utf-8"),
+                file_name="eda_report.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+
+        if gen_narrative:
+            if not api_key:
+                st.warning("Enter your Gemini API Key in the sidebar to generate the executive summary.")
+            else:
+                with st.spinner("Analyzing findings and drafting the summary..."):
+                    narrative = LLMInterface(api_key, model_name=model_name).narrate_eda_report(report_md)
+                    st.session_state.eda_narrative = narrative
+
+        if st.session_state.get("eda_narrative"):
+            st.markdown(
+                "<div style='background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);"
+                "border-radius:10px;padding:1.2rem 1.5rem;margin-top:0.8rem;'>"
+                "<div style='color:#94a3b8;font-size:0.8rem;text-transform:uppercase;letter-spacing:0.05em;"
+                "margin-bottom:0.6rem;'>Executive Summary</div>",
+                unsafe_allow_html=True,
+            )
+            st.markdown(st.session_state.eda_narrative)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+            full_report = report_md + "\n\n## 7. Executive Summary\n\n" + st.session_state.eda_narrative
+            st.download_button(
+                "Download Full Report + Summary (Markdown)",
+                data=full_report.encode("utf-8"),
+                file_name="eda_report_full.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+
+        with st.expander("Preview report source (Markdown)"):
+            st.code(report_md, language="markdown")
+
+    # --- Tab 3: Visual Studio ---
+    with tabs[2]:
         st.markdown("### Create Visualization")
         
         viz_col1, viz_col2 = st.columns([1, 3])
@@ -172,8 +391,8 @@ if st.session_state.data is not None:
                 else:
                     st.plotly_chart(fig, use_container_width=True)
 
-    # --- Tab 3: AI Insights ---
-    with tabs[2]:
+    # --- Tab 4: AI Insights ---
+    with tabs[3]:
         st.markdown("### Talk to your Data")
         
         llm = LLMInterface(api_key, model_name=model_name)
@@ -233,149 +452,151 @@ if st.session_state.data is not None:
                             st.markdown(result)
 
 
-    # ML Engine state persistence
-    if 'trained_model' not in st.session_state:
-        st.session_state.trained_model = None
-    if 'ml_results' not in st.session_state:
-        st.session_state.ml_results = None
+    # --- Tab 5: ML Forge (hidden behind SHOW_ML flag until complete) ---
+    if SHOW_ML:
+        # ML Engine state persistence
+        if 'trained_model' not in st.session_state:
+            st.session_state.trained_model = None
+        if 'ml_results' not in st.session_state:
+            st.session_state.ml_results = None
     
-    # --- Tab 4: ML Forge ---
-    with tabs[3]:
-        st.markdown("### 🛠️ Train & Evaluate Models")
+        # --- Tab 4: ML Forge ---
+        with tabs[4]:
+            st.markdown("### 🛠️ Train & Evaluate Models")
         
-        ml_col1, ml_col2 = st.columns([1, 1])
+            ml_col1, ml_col2 = st.columns([1, 1])
         
-        with ml_col1:
-            task_type = st.selectbox("Task Type", ["regression", "classification"])
-            target_col = st.selectbox("Target Variable", df.columns.tolist())
-            feature_cols = st.multiselect("Features", [c for c in df.columns if c != target_col])
+            with ml_col1:
+                task_type = st.selectbox("Task Type", ["regression", "classification"])
+                target_col = st.selectbox("Target Variable", df.columns.tolist())
+                feature_cols = st.multiselect("Features", [c for c in df.columns if c != target_col])
             
-        with ml_col2:
-            model_type = st.selectbox("Algorithm", ["random_forest", "linear/logistic"])
-            if st.button("Train Model", use_container_width=True):
-                if not feature_cols:
-                    st.error("Please select features.")
-                else:
-                    with st.spinner("Training model..."):
-                        engine = MLEngine()
-                        results = engine.train_model(df, target_col, feature_cols, task_type, model_type)
+            with ml_col2:
+                model_type = st.selectbox("Algorithm", ["random_forest", "linear/logistic"])
+                if st.button("Train Model", use_container_width=True):
+                    if not feature_cols:
+                        st.error("Please select features.")
+                    else:
+                        with st.spinner("Training model..."):
+                            engine = MLEngine()
+                            results = engine.train_model(df, target_col, feature_cols, task_type, model_type)
                         
-                        if 'error' not in results:
-                            st.session_state.trained_model = results['model']
-                            st.session_state.ml_results = results
-                            st.session_state.task_type = task_type
-                            st.success("Model Trained Successfully!")
-                        else:
-                            st.error(f"Training Failed: {results['error']}")
+                            if 'error' not in results:
+                                st.session_state.trained_model = results['model']
+                                st.session_state.ml_results = results
+                                st.session_state.task_type = task_type
+                                st.success("Model Trained Successfully!")
+                            else:
+                                st.error(f"Training Failed: {results['error']}")
     
-        if st.session_state.ml_results:
-            results = st.session_state.ml_results
+            if st.session_state.ml_results:
+                results = st.session_state.ml_results
             
-            st.divider()
+                st.divider()
             
-            eval_col1, eval_col2 = st.columns([1, 2])
+                eval_col1, eval_col2 = st.columns([1, 2])
             
-            with eval_col1:
-                st.markdown("#### 📊 Metrics")
-                st.json(results['metrics'])
+                with eval_col1:
+                    st.markdown("#### 📊 Metrics")
+                    st.json(results['metrics'])
                 
-                # Download model
-                model_pkl = pickle.dumps(results['model'])
-                st.download_button(
-                    label="📥 Download Model (.pkl)",
-                    data=model_pkl,
-                    file_name=f"model_{task_type}.pkl",
-                    mime="application/octet-stream",
-                    use_container_width=True
-                )
+                    # Download model
+                    model_pkl = pickle.dumps(results['model'])
+                    st.download_button(
+                        label="📥 Download Model (.pkl)",
+                        data=model_pkl,
+                        file_name=f"model_{task_type}.pkl",
+                        mime="application/octet-stream",
+                        use_container_width=True
+                    )
                 
-            with eval_col2:
-                st.markdown("#### 📈 Performance Graph")
-                viz = Visualizer()
-                if st.session_state.task_type == 'regression':
-                    fig = viz.plot_regression_results(results['y_test'], results['preds'])
-                else:
-                    fig = viz.plot_classification_results(results['y_test'], results['preds'])
-                st.plotly_chart(fig, use_container_width=True)
+                with eval_col2:
+                    st.markdown("#### 📈 Performance Graph")
+                    viz = Visualizer()
+                    if st.session_state.task_type == 'regression':
+                        fig = viz.plot_regression_results(results['y_test'], results['preds'])
+                    else:
+                        fig = viz.plot_classification_results(results['y_test'], results['preds'])
+                    st.plotly_chart(fig, use_container_width=True)
     
-            st.divider()
-            st.markdown("#### 🧪 Test & Predict")
+                st.divider()
+                st.markdown("#### 🧪 Test & Predict")
             
-            test_mode = st.radio("Choose Testing Mode", ["Manual Entry", "Batch Upload (CSV/Excel)"], horizontal=True)
+                test_mode = st.radio("Choose Testing Mode", ["Manual Entry", "Batch Upload (CSV/Excel)"], horizontal=True)
             
-            if test_mode == "Manual Entry":
-                with st.expander("📝 Manual Prediction", expanded=True):
-                    test_input = {}
-                    # Use a grid for inputs
-                    num_feats = len(feature_cols)
-                    grid_size = 3
-                    for i in range(0, num_feats, grid_size):
-                        cols = st.columns(grid_size)
-                        for j in range(grid_size):
-                            if i + j < num_feats:
-                                feat = feature_cols[i + j]
-                                with cols[j]:
-                                    # Suggest default value based on data type
-                                    default_val = "0"
-                                    if df[feat].dtype in ['float64', 'int64']:
-                                        default_val = str(df[feat].mean().round(2))
-                                    test_input[feat] = st.text_input(f"{feat}", value=default_val)
+                if test_mode == "Manual Entry":
+                    with st.expander("📝 Manual Prediction", expanded=True):
+                        test_input = {}
+                        # Use a grid for inputs
+                        num_feats = len(feature_cols)
+                        grid_size = 3
+                        for i in range(0, num_feats, grid_size):
+                            cols = st.columns(grid_size)
+                            for j in range(grid_size):
+                                if i + j < num_feats:
+                                    feat = feature_cols[i + j]
+                                    with cols[j]:
+                                        # Suggest default value based on data type
+                                        default_val = "0"
+                                        if df[feat].dtype in ['float64', 'int64']:
+                                            default_val = str(df[feat].mean().round(2))
+                                        test_input[feat] = st.text_input(f"{feat}", value=default_val)
 
-                    if st.button("🚀 Run Manual Prediction", use_container_width=True):
-                        try:
-                            input_df = pd.DataFrame([test_input])
-                            for col in input_df.columns:
-                                input_df[col] = pd.to_numeric(input_df[col], errors='ignore')
+                        if st.button("🚀 Run Manual Prediction", use_container_width=True):
+                            try:
+                                input_df = pd.DataFrame([test_input])
+                                for col in input_df.columns:
+                                    input_df[col] = pd.to_numeric(input_df[col], errors='ignore')
                             
-                            # Note: We use original features used for training
-                            training_features = results['feature_cols'] # These might be dummified
-                            raw_features = feature_cols # Original features selected by user
-                            
-                            X_dummy = pd.get_dummies(pd.concat([df[raw_features], input_df]), drop_first=True).iloc[-1:]
-                            X_dummy = X_dummy.reindex(columns=training_features, fill_value=0)
-                            
-                            prediction = results['model'].predict(X_dummy)
-                            
-                            st.balloons()
-                            st.success(f"### Predicted {target_col}: **{prediction[0]}**")
-                        except Exception as e:
-                            st.error(f"Prediction Error: {e}")
-
-            else:
-                with st.expander("📂 Batch Prediction", expanded=True):
-                    test_file = st.file_uploader("Upload Test Data (Must have similar columns)", type=['csv', 'xlsx'])
-                    if test_file:
-                        try:
-                            test_df = DataProcessor().load_data(test_file)
-                            st.write("Preview of Uploaded Data:")
-                            st.dataframe(test_df.head(), use_container_width=True)
-                            
-                            if st.button("⚡ Run Batch Prediction"):
                                 # Note: We use original features used for training
                                 training_features = results['feature_cols'] # These might be dummified
                                 raw_features = feature_cols # Original features selected by user
+                            
+                                X_dummy = pd.get_dummies(pd.concat([df[raw_features], input_df]), drop_first=True).iloc[-1:]
+                                X_dummy = X_dummy.reindex(columns=training_features, fill_value=0)
+                            
+                                prediction = results['model'].predict(X_dummy)
+                            
+                                st.balloons()
+                                st.success(f"### Predicted {target_col}: **{prediction[0]}**")
+                            except Exception as e:
+                                st.error(f"Prediction Error: {e}")
 
-                                # Align columns with training data
-                                X_test_batch = pd.get_dummies(test_df[raw_features], drop_first=True)
-                                X_test_batch = X_test_batch.reindex(columns=training_features, fill_value=0)
+                else:
+                    with st.expander("📂 Batch Prediction", expanded=True):
+                        test_file = st.file_uploader("Upload Test Data (Must have similar columns)", type=['csv', 'xlsx'])
+                        if test_file:
+                            try:
+                                test_df = DataProcessor().load_data(test_file)
+                                st.write("Preview of Uploaded Data:")
+                                st.dataframe(test_df.head(), use_container_width=True)
+                            
+                                if st.button("⚡ Run Batch Prediction"):
+                                    # Note: We use original features used for training
+                                    training_features = results['feature_cols'] # These might be dummified
+                                    raw_features = feature_cols # Original features selected by user
+
+                                    # Align columns with training data
+                                    X_test_batch = pd.get_dummies(test_df[raw_features], drop_first=True)
+                                    X_test_batch = X_test_batch.reindex(columns=training_features, fill_value=0)
                                 
-                                predictions = results['model'].predict(X_test_batch)
-                                test_df[f'Predicted_{target_col}'] = predictions
+                                    predictions = results['model'].predict(X_test_batch)
+                                    test_df[f'Predicted_{target_col}'] = predictions
                                 
-                                st.success("Batch Prediction Complete!")
-                                st.dataframe(test_df[[*raw_features, f'Predicted_{target_col}']], use_container_width=True)
+                                    st.success("Batch Prediction Complete!")
+                                    st.dataframe(test_df[[*raw_features, f'Predicted_{target_col}']], use_container_width=True)
                                 
-                                # Download results
-                                csv = test_df.to_csv(index=False).encode('utf-8')
-                                st.download_button(
-                                    "📥 Download Prediction Results",
-                                    csv,
-                                    "predictions.csv",
-                                    "text/csv",
-                                    use_container_width=True
-                                )
-                        except Exception as e:
-                            st.error(f"Batch Error: {e}")
+                                    # Download results
+                                    csv = test_df.to_csv(index=False).encode('utf-8')
+                                    st.download_button(
+                                        "📥 Download Prediction Results",
+                                        csv,
+                                        "predictions.csv",
+                                        "text/csv",
+                                        use_container_width=True
+                                    )
+                            except Exception as e:
+                                st.error(f"Batch Error: {e}")
 
 else:
     # Empty State Hero

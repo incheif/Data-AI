@@ -7,7 +7,7 @@ import json
 import time
 
 class LLMInterface:
-    def __init__(self, api_key=None, model_name='gemini-2.0-flash-lite'):
+    def __init__(self, api_key=None, model_name='gemini-2.5-flash-lite'):
         self.api_key = api_key
         self.model_name = model_name
         if api_key:
@@ -268,6 +268,46 @@ class LLMInterface:
                 "figures": None,
                 "graph_specs": None
             }
+
+    def narrate_eda_report(self, report_markdown):
+        """
+        Takes the auto-generated EDA report (markdown of stats/tables) and asks
+        the model to write an executive-summary narrative of the findings.
+        """
+        if not self.client:
+            return "AI credentials not configured. Enter your Gemini API Key to generate a narrative."
+
+        prompt = f"""
+        You are a principal data scientist presenting findings to business stakeholders.
+        Below are the computed statistics and data-quality diagnostics for a dataset:
+
+        {report_markdown}
+
+        Write a concise, authoritative executive summary in markdown using exactly these sections:
+
+        **Overview** — 2-3 sentences on the dataset's scale, composition, and overall fitness for analysis.
+
+        **Key Findings** — 3-5 bullet points covering the most decision-relevant patterns:
+        notable distributions, dominant categories, and the strongest correlations. Quote exact
+        column names and figures from the report.
+
+        **Data Quality Risks** — bullets naming each material issue (missingness, duplicates,
+        skew, constant/ID columns) and its concrete impact on analysis or modeling.
+
+        **Recommended Next Steps** — a short, prioritized, actionable checklist for cleaning and
+        preparing the data.
+
+        Rules: Be specific and quantitative — reference the real numbers and column names provided.
+        Never invent values not present in the report. Keep a professional, neutral tone with no
+        filler, hedging, or emojis. Aim for tight, high-signal prose.
+        """
+        try:
+            response = self._generate_with_retry(prompt)
+            return response.text
+        except Exception as e:
+            if "quota" in str(e).lower():
+                return "Error: Quota exceeded. Please wait a moment or switch models."
+            return f"Error contacting Gemini: {e}"
 
     def suggest_plots(self, df_summary):
         """
