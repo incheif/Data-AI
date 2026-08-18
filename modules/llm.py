@@ -8,10 +8,10 @@ import time
 
 class LLMInterface:
     def __init__(self, api_key=None, model_name='gemini-2.5-flash-lite'):
-        self.api_key = api_key
+        self.api_key = api_key or os.getenv("GEMINI_API_KEY")
         self.model_name = model_name
-        if api_key:
-            self.client = genai.Client(api_key=api_key)
+        if self.api_key:
+            self.client = genai.Client(api_key=self.api_key)
         else:
             self.client = None
 

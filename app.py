@@ -1,10 +1,12 @@
 import streamlit as st
 import pandas as pd
-from modules.eda import DataProcessor
-from modules.llm import LLMInterface
-from modules.visualization import Visualizer
-from modules.ml import MLEngine
-from modules.analysis import EDAAnalyzer
+from core.data.processor import DataProcessor
+from infrastructure.llm.gemini import LLMInterface
+from core.visualization.renderer import Visualizer
+from core.ml.engine import MLEngine
+from core.analytics.eda import EDAAnalyzer
+from app_state.session import AppSession
+from core.data.profiler import DatasetProfiler
 import plotly.express as px
 import pickle
 import io
@@ -129,10 +131,171 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Application State
-if 'data' not in st.session_state:
-    st.session_state.data = None
-if 'summary' not in st.session_state:
-    st.session_state.summary = None
+session = AppSession()
+session.initialize()
+
+# ------------------ Share Link Resolver ------------------
+from infrastructure.sharing.sharing import SharingRepository
+repo = SharingRepository()
+
+dash_id = st.query_params.get("dash_id")
+if dash_id:
+    # Render dashboard standalone guest portal
+    st.markdown("""
+        <style>
+            section[data-testid="stSidebar"] {
+                display: none !important;
+            }
+            .stAppHeader {
+                display: none !important;
+            }
+        </style>
+    """, unsafe_allow_html=True)
+    
+    retrieved = repo.get_dashboard(dash_id)
+    if not retrieved:
+        st.error("🚫 Shared dashboard not found or has been removed.")
+        st.stop()
+        
+    config, requires_password, df = retrieved
+    
+    # Render Dashboard standalone view
+    from core.dashboard.engine import Dashboard
+    from app_state.dashboard_view import render_dashboard_tab, style_plotly_figure
+    from core.visualization.validator import VisualizationValidator
+    from core.analytics.engine import AnalyticsEngine
+    from core.analytics.validator import ResultValidator
+    from infrastructure.reporting.exporter import ReportExporter
+    
+    st.markdown(f"## 📊 Shared Executive Report: {config.get('title')}")
+    if config.get('description'):
+        st.markdown(f"*{config.get('description')}*")
+    st.markdown("---")
+    
+    # Render components
+    kpis = []
+    charts = []
+    tables = []
+    for cid, comp_data in config.get("components", {}).items():
+        from core.dashboard.engine import DashboardComponent
+        comp = DashboardComponent.from_dict(comp_data)
+        if comp.type == "kpi":
+            kpis.append(comp)
+        elif comp.type == "chart":
+            charts.append(comp)
+        elif comp.type == "table":
+            tables.append(comp)
+
+    # Render KPIs Row
+    if kpis:
+        kpi_cols = st.columns(len(kpis))
+        for idx, comp in enumerate(kpis):
+            with kpi_cols[idx]:
+                spec = {
+                    "operation": "aggregate_only",
+                    "metric": comp.measures[0] if comp.measures else None,
+                    "aggregation": comp.aggregation or "sum",
+                    "filters": comp.filters
+                }
+                success, result_df, errors = AnalyticsEngine.execute_spec(df, spec)
+                
+                if success and result_df is not None:
+                    val_success, val_errors = ResultValidator.validate_result(result_df)
+                    if val_success:
+                        val = result_df["Value"].iloc[0]
+                        val_str = f"{val:,.2f}" if isinstance(val, (int, float)) else str(val)
+                        st.metric(label=comp.title, value=val_str)
+                    else:
+                        st.error(f"KPI validation error: {', '.join(val_errors)}")
+                else:
+                    st.error(f"Calculation failed: {', '.join(errors)}")
+
+    # Render Charts
+    if charts:
+        for i in range(0, len(charts), 2):
+            cols = st.columns(2)
+            for idx, comp in enumerate(charts[i:i+2]):
+                with cols[idx]:
+                    spec = {
+                        "operation": "group_by" if comp.dimensions else "aggregate_only",
+                        "dimension": comp.dimensions[0] if comp.dimensions else None,
+                        "metric": comp.measures[0] if comp.measures else None,
+                        "aggregation": comp.aggregation or "sum",
+                        "filters": comp.filters
+                    }
+                    success, result_df, errors = AnalyticsEngine.execute_spec(df, spec)
+                    if success and result_df is not None:
+                        val_success, val_errors = ResultValidator.validate_result(result_df)
+                        if val_success:
+                            chart_type = comp.visualization_config.get("chart_type", "bar")
+                            x_col = comp.dimensions[0] if comp.dimensions else "Metric"
+                            y_col = comp.measures[0] if comp.measures else "Value"
+                            
+                            vis_success, vis_errors = VisualizationValidator.validate_visual_spec(
+                                result_df, chart_type, x_col, y_col
+                            )
+                            if vis_success:
+                                try:
+                                    if chart_type == "bar":
+                                        fig = px.bar(result_df, x=x_col, y=y_col, title=comp.title)
+                                    elif chart_type == "line":
+                                        fig = px.line(result_df, x=x_col, y=y_col, title=comp.title)
+                                    elif chart_type == "scatter":
+                                        fig = px.scatter(result_df, x=x_col, y=y_col, title=comp.title)
+                                    elif chart_type == "pie":
+                                        fig = px.pie(result_df, names=x_col, values=y_col, title=comp.title)
+                                    else:
+                                        fig = px.bar(result_df, x=x_col, y=y_col, title=comp.title)
+                                    
+                                    st.plotly_chart(style_plotly_figure(fig), use_container_width=True)
+                                except Exception as e:
+                                    st.error(f"Render exception: {e}")
+                            else:
+                                st.warning(f"⚠️ Blocked: {', '.join(vis_errors)}")
+                        else:
+                            st.error(f"Validation failed: {', '.join(val_errors)}")
+                    else:
+                        st.error(f"Calculation failed: {', '.join(errors)}")
+
+    # Render Tables
+    if tables:
+        for comp in tables:
+            st.markdown(f"#### 📋 {comp.title}")
+            spec = {
+                "operation": "group_by" if comp.dimensions else "filter_only",
+                "dimension": comp.dimensions[0] if comp.dimensions else None,
+                "metric": comp.measures[0] if comp.measures else None,
+                "aggregation": comp.aggregation or "sum" if comp.dimensions else None,
+                "filters": comp.filters
+            }
+            success, result_df, errors = AnalyticsEngine.execute_spec(df, spec)
+            if success and result_df is not None:
+                val_success, val_errors = ResultValidator.validate_result(result_df)
+                if val_success:
+                    st.dataframe(result_df.head(15), use_container_width=True)
+                else:
+                    st.error(f"Table validation error: {', '.join(val_errors)}")
+            else:
+                st.error(f"Table calculation failed: {', '.join(errors)}")
+                
+    st.markdown("---")
+    html_content = ReportExporter.generate_html_report(df, Dashboard.from_dict(config))
+    st.download_button(
+        label="📥 Download Interactive Report (HTML)",
+        data=html_content,
+        file_name="shared_executive_dashboard.html",
+        mime="text/html",
+        use_container_width=True
+    )
+    pdf_content = ReportExporter.generate_pdf_report(df, Dashboard.from_dict(config))
+    st.download_button(
+        label="📥 Download Executive Summary (PDF)",
+        data=pdf_content,
+        file_name="shared_executive_dashboard.pdf",
+        mime="application/pdf",
+        use_container_width=True
+    )
+    st.stop()
 
 # Sidebar
 with st.sidebar:
@@ -160,8 +323,9 @@ with st.sidebar:
         processor = DataProcessor()
         try:
             df = processor.load_data(uploaded_file)
-            st.session_state.data = df
-            st.session_state.summary = processor.get_summary(df)
+            session.data = df
+            session.summary = processor.get_summary(df)
+            session.profile = DatasetProfiler.profile_dataframe(df)
             st.success("Data Loaded Successfully!")
         except Exception as e:
             st.error(f"Error: {e}")
@@ -173,13 +337,17 @@ with st.sidebar:
 st.title("📊 Intelligent Data Analysis")
 st.markdown("Welcome to your personal AI data scientist. Upload your data and let's explore.")
 
-if st.session_state.data is not None:
-    df = st.session_state.data
-    summary = st.session_state.summary
+if session.data is not None:
+    df = session.data
+    if session.profile is None:
+        session.profile = DatasetProfiler.profile_dataframe(df)
+    summary = session.summary
+    profile = session.profile
     
     tab_labels = ["🔍 Data Overview", "🔬 Deep EDA", "📈 Visual Studio", "🤖 AI Insights"]
     if SHOW_ML:
         tab_labels.append("🧠 ML Forge")
+    tab_labels.append("📊 Dashboard")
     tabs = st.tabs(tab_labels)
     
     # --- Tab 1: Data Overview ---
@@ -343,9 +511,9 @@ if st.session_state.data is not None:
             else:
                 with st.spinner("Analyzing findings and drafting the summary..."):
                     narrative = LLMInterface(api_key, model_name=model_name).narrate_eda_report(report_md)
-                    st.session_state.eda_narrative = narrative
+                    session.eda_narrative = narrative
 
-        if st.session_state.get("eda_narrative"):
+        if session.eda_narrative:
             st.markdown(
                 "<div style='background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);"
                 "border-radius:10px;padding:1.2rem 1.5rem;margin-top:0.8rem;'>"
@@ -353,10 +521,10 @@ if st.session_state.data is not None:
                 "margin-bottom:0.6rem;'>Executive Summary</div>",
                 unsafe_allow_html=True,
             )
-            st.markdown(st.session_state.eda_narrative)
+            st.markdown(session.eda_narrative)
             st.markdown("</div>", unsafe_allow_html=True)
 
-            full_report = report_md + "\n\n## 7. Executive Summary\n\n" + st.session_state.eda_narrative
+            full_report = report_md + "\n\n## 7. Executive Summary\n\n" + session.eda_narrative
             st.download_button(
                 "Download Full Report + Summary (Markdown)",
                 data=full_report.encode("utf-8"),
@@ -403,7 +571,7 @@ if st.session_state.data is not None:
             # Suggestions
             if st.button("Generate Automated Suggestions"):
                 with st.spinner("AI is analyzing your data..."):
-                    suggestions = llm.suggest_plots(summary)
+                    suggestions = llm.suggest_plots(profile)
                     if suggestions:
                         for s in suggestions:
                             with st.expander(f"💡 {s.get('title', 'Suggestion')}"):
@@ -454,12 +622,6 @@ if st.session_state.data is not None:
 
     # --- Tab 5: ML Forge (hidden behind SHOW_ML flag until complete) ---
     if SHOW_ML:
-        # ML Engine state persistence
-        if 'trained_model' not in st.session_state:
-            st.session_state.trained_model = None
-        if 'ml_results' not in st.session_state:
-            st.session_state.ml_results = None
-    
         # --- Tab 4: ML Forge ---
         with tabs[4]:
             st.markdown("### 🛠️ Train & Evaluate Models")
@@ -482,15 +644,15 @@ if st.session_state.data is not None:
                             results = engine.train_model(df, target_col, feature_cols, task_type, model_type)
                         
                             if 'error' not in results:
-                                st.session_state.trained_model = results['model']
-                                st.session_state.ml_results = results
-                                st.session_state.task_type = task_type
+                                session.trained_model = results['model']
+                                session.ml_results = results
+                                session.task_type = task_type
                                 st.success("Model Trained Successfully!")
                             else:
                                 st.error(f"Training Failed: {results['error']}")
     
-            if st.session_state.ml_results:
-                results = st.session_state.ml_results
+            if session.ml_results:
+                results = session.ml_results
             
                 st.divider()
             
@@ -513,7 +675,7 @@ if st.session_state.data is not None:
                 with eval_col2:
                     st.markdown("#### 📈 Performance Graph")
                     viz = Visualizer()
-                    if st.session_state.task_type == 'regression':
+                    if session.task_type == 'regression':
                         fig = viz.plot_regression_results(results['y_test'], results['preds'])
                     else:
                         fig = viz.plot_classification_results(results['y_test'], results['preds'])
@@ -597,6 +759,11 @@ if st.session_state.data is not None:
                                     )
                             except Exception as e:
                                 st.error(f"Batch Error: {e}")
+
+    # --- Tab: Dashboard ---
+    with tabs[len(tab_labels) - 1]:
+        from app_state.dashboard_view import render_dashboard_tab
+        render_dashboard_tab(df, session, api_key, model_name)
 
 else:
     # Empty State Hero

@@ -8,3 +8,11 @@ numpy
 python-dotenv
 tabulate
 statsmodels
+fpdf2
+fastapi
+uvicorn
+python-jose[cryptography]
+passlib[bcrypt]
+python-multipart
+
+
